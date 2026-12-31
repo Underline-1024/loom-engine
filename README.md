@@ -37,9 +37,10 @@
 
 ### ⚙️ Configuration
 
-1.  Configure environment variables. The following two variables are required (replace `PROVIDER` with your actual platform name in uppercase, e.g., `OPENAI`, `ANTHROPIC`):
-    -   `PROVIDER_BASE_URL`: The Base URL of the model API
-    -   `PROVIDER_API_KEY`: Your API key for the corresponding platform
+1.  Configure the environment variables for your provider. For example:
+    -   OpenAI: `OPENAI_API_KEY`, optionally `OPENAI_BASE_URL`
+    -   Anthropic: `ANTHROPIC_API_KEY`, optionally `ANTHROPIC_BASE_URL`
+    -   DeepSeek: `DEEPSEEK_API_KEY` (the official API endpoint is used automatically; no Base URL is needed)
 
 2.  Download the pre-built binary for your platform from the [Releases page](https://github.com/Underline-1024/loom-engine/releases), extract it, and run the executable to enter the main menu.
 
@@ -110,6 +111,8 @@ cargo run
 | **Max Tokens** | Maximum token limit per single response |
 | **Max Turns** | Maximum interaction turns within a single model response (note: this refers to tool-calling/reasoning loops per response, NOT conversation history turns) |
 | **System Prompt** | Global system instructions. The default prompt tells the model to read/verify state, update it via tools, and then narrate directly as streamed assistant text, which is more reliable than requiring narration through a tool. |
+
+> **DeepSeek:** set Provider to `deepseek` and disable Dynamic. `deepseek-chat` supports tool calls directly. `deepseek-flash` and `deepseek-v4-pro` default to thinking mode; loom-engine automatically disables thinking mode for these models because rig-core 0.31 cannot replay their reasoning history for tool calls correctly. Tool calling remains available.
 
 ## ⌨️ Keyboard Shortcuts
 

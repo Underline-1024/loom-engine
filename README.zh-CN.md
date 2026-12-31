@@ -40,9 +40,10 @@
 
 ### ⚙️ 项目配置
 
-1. 配置环境变量。需要配置以下两个环境变量（将 `PROVIDER` 替换为实际使用的平台名称，如 `OPENAI`、`ANTHROPIC`）：
-    -   `PROVIDER_BASE_URL`：模型 API 的 Base URL
-    -   `PROVIDER_API_KEY`：对应平台的 API Key
+1. 配置所用平台的环境变量。例如：
+    -   OpenAI：`OPENAI_API_KEY`，可选 `OPENAI_BASE_URL`
+    -   Anthropic：`ANTHROPIC_API_KEY`，可选 `ANTHROPIC_BASE_URL`
+    -   DeepSeek：`DEEPSEEK_API_KEY`（会自动使用官方 API 地址，无需配置 Base URL）
 
 2. 从 [Releases 页面](https://github.com/Underline-1024/loom-engine/releases) 下载对应平台的打包文件，解压后运行可执行文件进入主菜单。
 
@@ -113,6 +114,8 @@ cargo run
 | **Max Tokens** | 单次响应的最大 Token 限制 |
 | **Max Turns** | 模型一次回答中的最大交互轮数（注意，不是最大对话轮数） |
 | **System Prompt** | 全局系统指令。默认提示词要求模型先读取/校验状态、再调用工具修改状态、最后直接以正文流式叙述，比要求模型通过工具叙述更稳定。 |
+
+> **DeepSeek：** Provider 填 `deepseek`，并关闭 Dynamic。`deepseek-chat` 可直接使用工具调用。`deepseek-flash` 和 `deepseek-v4-pro` 默认开启思考模式；由于 rig-core 0.31 无法在工具调用历史中正确回传该模式的 reasoning_content，loom-engine 会自动为这些模型关闭思考模式，工具调用仍然可用。
 
 ## ⌨️ 快捷键
 
