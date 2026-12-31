@@ -59,7 +59,7 @@ jobs:
           - os: macos-latest
             target: aarch64-apple-darwin
             asset_name: loom-engine-macos-arm64.tar.gz
-          - os: macos-13
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             asset_name: loom-engine-macos-amd64.tar.gz
 
