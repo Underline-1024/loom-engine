@@ -139,7 +139,7 @@ impl App {
                                 
                                 let event_msg = match result {
                                     Ok(p) => AppEvent::ProjectCreated(Ok(p)),
-                                    Err(e) => AppEvent::ProjectCreated(Err(e.to_string())),
+                                    Err(e) => AppEvent::ProjectCreated(Err(format!("{:#}", e))),
                                 };
                                 let _ = tx_clone.send(event_msg);
                             });

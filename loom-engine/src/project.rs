@@ -1,6 +1,6 @@
 use std::{fs::{self, rename}, path::PathBuf};
 use anyhow::{bail, Result, Context};
-use crate::{config::{GameMode, WorldConfig}, llm::{tool::builtin_tools::{reset_save_data, save_data}, Narrator}, save::{SaveData, SaveMeta}};
+use crate::{config::{GameMode, WorldConfig}, llm::{tool::builtin_tools::{reset_save_data, save_data}, Narrator}, save::{SaveData, SaveMeta}, story::Dialogue};
 use chrono::Utc;
 
 const PROJECTS_DIR: &str = "projects";
@@ -236,13 +236,16 @@ impl Project {
                     5. This prologue is the FINAL initialization step. Once it is generated, the initialization phase is complete and the game officially begins. The prologue must end at a natural starting point where the player character is present in the scene and ready to act, so the player can immediately take over from this moment. Do NOT add any closing remarks, summaries, or transitional text indicating the prologue has ended.",
                     prompt
                 );
-                n.stream_narrate_silent(&init_prologue_prompt, &mut raw_history)
+                let prologue = n.stream_narrate_silent(&init_prologue_prompt, &mut raw_history)
                     .await
                     .context("Failed to generate the opening prologue")?;
                 
                 let data = save_data();
                 let mut guard = data.lock().unwrap();
                 guard.raw_history = raw_history;
+                if !prologue.trim().is_empty() {
+                    guard.history.push(Dialogue::new("Narrator".to_string(), Some(prologue)));
+                }
             }
             // 如果既没有 meta 也没有 narrator_gamemode_prompt，使用当前全局 save_data
 
