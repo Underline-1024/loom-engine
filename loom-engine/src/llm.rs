@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use futures_util::StreamExt;
 use rig::agent::{MultiTurnStreamItem, StreamingError};
 use rig::message::Message;
+use rig::completion::message::AssistantContent;
 use rig::streaming::{StreamedAssistantContent, StreamingPrompt};
 use rig::{agent::Agent, completion::Document};
 use rig::client::ProviderClient;
@@ -24,6 +25,21 @@ pub use rig_adapter::{
 
 /// Number of tools retrieved per request when dynamic tool selection is enabled.
 pub const DYNAMIC_TOOL_COUNT: usize = 5;
+
+/// DeepSeek's thinking-mode models require reasoning_content to be replayed on every
+/// tool-calling request. rig-core 0.31 does not preserve that correctly, so disable
+/// thinking mode for those models while keeping tool calls available.
+fn additional_params_for(config: &LlmConfig) -> Option<serde_json::Value> {
+    if config.provider == "deepseek"
+        && matches!(config.model.as_str(), "deepseek-flash" | "deepseek-v4-pro")
+    {
+        Some(serde_json::json!({
+            "thinking": { "type": "disabled" }
+        }))
+    } else {
+        None
+    }
+}
 
 /// Incremental events emitted while a narration request is running.
 #[derive(Debug, Clone)]
@@ -79,6 +95,7 @@ macro_rules! provider_match {
             client,
             &$config.model,
             &$config.system_prompt,
+            additional_params_for($config),
         ).await
         .with_context(|| format!("Failed to create {} agent with static tools", stringify!($provider)))?;
         let boxed: Box<dyn DynAgent> = Box::new(agent);
@@ -123,6 +140,7 @@ impl Narrator {
                 client,
                 &config.model,
                 &config.system_prompt,
+                additional_params_for(config),
             ).await
             .context("Failed to create Anthropic agent")?;
             
@@ -426,9 +444,17 @@ where
                 let full_text = text_buf.clone();
                 match history.last_mut() {
                     Some(Message::Assistant { content, .. }) => {
-                        *content = rig::OneOrMany::one(
-                            rig::completion::message::AssistantContent::text(full_text),
-                        );
+                        // Keep non-text blocks (notably DeepSeek's reasoning_content and
+                        // provider signatures) intact; only replace/append the visible text.
+                        let mut blocks: Vec<AssistantContent> = content
+                            .iter()
+                            .filter(|item| !matches!(item, AssistantContent::Text(_)))
+                            .cloned()
+                            .collect();
+                        blocks.push(AssistantContent::text(full_text));
+                        if let Ok(updated) = rig::OneOrMany::many(blocks) {
+                            *content = updated;
+                        }
                     }
                     _ => history.push(Message::assistant(full_text)),
                 }

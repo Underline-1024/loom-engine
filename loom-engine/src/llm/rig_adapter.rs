@@ -31,6 +31,7 @@ pub async fn create_rig_agent<C>(
     client: C,
     model: &str,
     preamble: &str,
+    additional_params: Option<serde_json::Value>,
 ) -> Result<rig::agent::Agent<C::CompletionModel>, anyhow::Error>
 where
     C: ProviderClient + CompletionClient + Clone,
@@ -41,6 +42,11 @@ where
 
     // 直接使用 AgentBuilder
     let mut agent_builder = AgentBuilder::new(client.completion_model(model));
+
+    // Provider-specific request parameters (e.g. disabling DeepSeek thinking mode).
+    if let Some(params) = additional_params {
+        agent_builder = agent_builder.additional_params(params);
+    }
     
     // 设置 max_tokens（如果存在）
     if let Some(max_tokens) = max_tokens_opt {
