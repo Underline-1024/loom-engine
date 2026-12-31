@@ -70,11 +70,11 @@ feature-depth = 1
 # A list of advisory IDs to ignore. Note that ignored advisories will still
 # output a note when they are encountered.
 ignore = [
-    # bincode 停止维护，但被 syntect 依赖，目前无安全升级方案
-    { id = "RUSTSEC-2025-0141", reason = "Required by syntect, no safe upgrade available." },
-    
-    # yaml-rust 停止维护，但被 syntect 依赖，目前无安全升级方案
-    { id = "RUSTSEC-2024-0320", reason = "Required by syntect, no safe upgrade available." },
+    # chrono 被标记为停止维护，但 tracing-subscriber / tracing-appender 仍依赖它，暂无安全升级路径
+    { id = "RUSTSEC-2026-0543", reason = "Required by tracing-subscriber/tracing-appender; no safe upgrade available." },
+
+    # eventsource-stream 0.2.3 由 rig-core 锁定，上游修复尚未发布
+    { id = "RUSTSEC-2026-0733", reason = "Pinned by rig-core; no fixed release is available yet." },
 ]
 # If this is true, then cargo deny will use the git executable to fetch advisory database.
 # If this is false, then it uses a built-in git library.
@@ -216,7 +216,6 @@ skip = [
     { crate = "hashbrown", reason = "Different major versions" },
     { crate = "itertools", reason = "Different major versions" },
     { crate = "getrandom", reason = "Different major versions" },
-    { crate = "core-foundation", reason = "Different major versions" },
 ]
 # Similarly to `skip` allows you to skip certain crates during duplicate
 # detection. Unlike skip, it also includes the entire tree of transitive
