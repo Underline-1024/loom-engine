@@ -5,8 +5,6 @@ use ratatui::{self};
 use ratatui::widgets::ListState;
 use saves::SavesState;
 use settings::SettingsState;
-use crate::config::GameMode;
-use crate::llm::tool::builtin_tools::{reset_save_data, save_data};
 use crate::save::SaveMeta;
 use crate::project::{list_projects, Project};
 use anyhow::{bail, Error, Result};
@@ -35,10 +33,18 @@ pub enum Route {
 pub enum AppEvent {
     Key(KeyEvent),
     Resize,
-    LlmResponse(String), // 🌟 用于接收后台 LLM 的回复
-    LlmError(String),    // 🌟 用于接收错误
+    /// A streamed narration delta.
+    LlmChunk(String),
+    /// The model started a tool call.
+    LlmToolCall(String),
+    /// A tool call finished and may have changed game state.
+    LlmToolResult(String),
+    /// The full narration text of a finished request.
+    LlmResponse(String),
+    LlmCancelled,
+    LlmError(String),
     ProjectCreated(Result<Project, String>),
-    SaveOperationCompleted,
+    SaveOperationCompleted(Result<(), String>),
 }
 
 pub struct App {

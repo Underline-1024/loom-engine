@@ -1,16 +1,15 @@
 use std::collections::HashMap;
-use std::error::Error;
 use std::sync::Arc;
 use async_trait::async_trait;
 use futures_util::StreamExt;
-use rig::agent::{FinalResponse, MultiTurnStreamItem, StreamingError};
+use rig::agent::{MultiTurnStreamItem, StreamingError};
 use rig::message::Message;
 use rig::streaming::{StreamedAssistantContent, StreamingPrompt};
 use rig::{agent::Agent, completion::Document};
 use rig::client::ProviderClient;
-use rig::completion::{Prompt, PromptError};
+use rig::completion::PromptError;
 use anyhow::{Result, Context};
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex};
 use crate::config::LlmConfig;
 pub use loom_engine_tool_macro::tool;
 pub mod tool;
@@ -22,6 +21,25 @@ pub use tool::{
 pub use rig_adapter::{
     create_rig_agent, create_rig_agent_with_dynamic_tools,
 };
+
+/// Number of tools retrieved per request when dynamic tool selection is enabled.
+pub const DYNAMIC_TOOL_COUNT: usize = 5;
+
+/// Incremental events emitted while a narration request is running.
+#[derive(Debug, Clone)]
+pub enum StreamUpdate {
+    /// A new piece of assistant-visible narration text.
+    Text(String),
+    /// The model requested a tool call.
+    ToolCall { name: String },
+    /// A tool call finished (successfully or not; the result is sent back to the model).
+    ToolResult { name: String },
+}
+
+/// Marker error used to distinguish a user-cancelled generation from a real failure.
+#[derive(Debug, thiserror::Error)]
+#[error("generation cancelled")]
+pub struct StreamCancelled;
 
 macro_rules! provider_match {
     (
@@ -178,22 +196,39 @@ impl Narrator {
         Ok(())
     }
 
-    pub async fn chat(&self, prompt: &str, history: &mut Vec<Message>) -> Result<String> {
-        let guard = self.agent.lock().await;
-        let agent = guard
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Narrator not initialized. Call init() first."))?;
+    pub async fn reload(&self, llm_config: &LlmConfig, dynamic_tool_count: usize) -> Result<()> {
+        let agent = Self::create_agent_from_config(llm_config, dynamic_tool_count)
+            .await
+            .context("Failed to initialize agent")?;
 
-        agent.chat(prompt, history).await
+        *self.base_system_prompt.lock().await = llm_config.system_prompt.clone();
+        *self.agent.lock().await = Some(Arc::from(agent));
+        Ok(())
     }
-    
-    pub async fn stream_narrate(&self, prompt: &str, history: &mut Vec<Message>) -> Result<String> {
+
+    /// Stream a narration request.
+    ///
+    /// `on_update` is invoked for every streamed text delta and for tool lifecycle events,
+    /// allowing the caller (the TUI) to repaint incrementally. `cancel` can be notified to
+    /// stop generation cooperatively while preserving the context that was already produced.
+    pub async fn stream_narrate(
+        &self,
+        prompt: &str,
+        history: &mut Vec<Message>,
+        on_update: &mut (dyn FnMut(StreamUpdate) + Send),
+        cancel: Option<watch::Receiver<bool>>,
+    ) -> Result<String> {
         let guard = self.agent.lock().await;
         let agent = guard
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Narrator not initialized. Call init() first."))?;
 
-        agent.stream_narrate(prompt, history).await
+        agent.stream_narrate(prompt, history, on_update, cancel).await
+    }
+
+    /// Convenience wrapper for callers that don't need incremental updates (e.g. project setup).
+    pub async fn stream_narrate_silent(&self, prompt: &str, history: &mut Vec<Message>) -> Result<String> {
+        self.stream_narrate(prompt, history, &mut |_| {}, None).await
     }
 
     pub async fn add_context(&self, doc: &str) -> Result<()> {
@@ -256,8 +291,13 @@ impl Narrator {
 
 #[async_trait]
 pub trait DynAgent: Send + Sync {
-    async fn chat(&self, prompt: &str, history: &mut Vec<Message>) -> Result<String>;
-    async fn stream_narrate(&self, prompt: &str, history: &mut Vec<Message>) -> Result<String>;
+    async fn stream_narrate(
+        &self,
+        prompt: &str,
+        history: &mut Vec<Message>,
+        on_update: &mut (dyn FnMut(StreamUpdate) + Send),
+        cancel: Option<watch::Receiver<bool>>,
+    ) -> Result<String>;
     async fn add_context(&mut self, doc: &str);
     async fn clear_context(&mut self);
     async fn set_preamble(&mut self, preamble: String);
@@ -267,44 +307,140 @@ impl<T> DynAgent for Agent<T>
 where
     T: rig::completion::CompletionModel + Send + Sync + 'static,
 {
-    async fn chat(&self, prompt: &str, history: &mut Vec<Message>) -> Result<String> {
-        self.prompt(prompt).with_history(history).await.map_err(|e| e.into())
-    }
-
-    async fn stream_narrate(&self, prompt: &str, history: &mut Vec<Message>) -> Result<String> {
+    async fn stream_narrate(
+        &self,
+        prompt: &str,
+        history: &mut Vec<Message>,
+        on_update: &mut (dyn FnMut(StreamUpdate) + Send),
+        mut cancel: Option<watch::Receiver<bool>>,
+    ) -> Result<String> {
         let mut stream = self.stream_prompt(prompt).with_history(history.clone()).await;
-        
+
         let mut text_buf = String::new();
-    
-        while let Some(item) = stream.next().await {
+        let mut tool_names: HashMap<String, String> = HashMap::new();
+        let mut final_history: Option<Vec<Message>> = None;
+        let mut final_text = String::new();
+        let mut stream_error: Option<StreamingError> = None;
+        let mut cancelled = false;
+
+        loop {
+            let item = if let Some(cancel_rx) = cancel.as_mut() {
+                tokio::select! {
+                    biased;
+                    changed = cancel_rx.changed() => {
+                        if changed.is_err() || *cancel_rx.borrow() {
+                            cancelled = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    item = stream.next() => item,
+                }
+            } else {
+                stream.next().await
+            };
+
+            let Some(item) = item else { break };
             match item {
                 // 收集纯文本
                 Ok(MultiTurnStreamItem::StreamAssistantItem(StreamedAssistantContent::Text(text))) => {
-                    text_buf.push_str(text.text());
+                    let delta = text.text().to_string();
+                    text_buf.push_str(&delta);
+                    on_update(StreamUpdate::Text(delta));
+                }
+                Ok(MultiTurnStreamItem::StreamAssistantItem(StreamedAssistantContent::ToolCall { tool_call, .. })) => {
+                    let name = tool_call.function.name.clone();
+                    tool_names.insert(tool_call.id.clone(), name.clone());
+                    // If the model wrote text before a tool call, keep it visually separated from
+                    // the narration of the following turn.
+                    if !text_buf.is_empty() && !text_buf.ends_with('\n') {
+                        text_buf.push_str("\n\n");
+                        on_update(StreamUpdate::Text("\n\n".to_string()));
+                    }
+                    on_update(StreamUpdate::ToolCall { name });
+                }
+                Ok(MultiTurnStreamItem::StreamUserItem(rig::streaming::StreamedUserContent::ToolResult { tool_result, .. })) => {
+                    let name = tool_names.get(&tool_result.id).cloned().unwrap_or_default();
+                    on_update(StreamUpdate::ToolResult { name });
                 }
                 // 捕获正常结束的 FinalResponse
                 Ok(MultiTurnStreamItem::FinalResponse(resp)) => {
-                    // 用 rig-core 内部的完整历史替换外部 history
-                    *history = resp.history().unwrap_or(&[]).to_vec();
+                    final_text = resp.response().to_string();
+                    final_history = resp.history().map(|h| h.to_vec());
                 }
                 Ok(_) => {} // 忽略 ToolCall delta 等
                 Err(e) => {
-                    tracing::error!("❌ stream 内部错误: {e:?}");
-                    if let StreamingError::Prompt(prompt_error) = e {
-                        match *prompt_error {
-                            PromptError::MaxTurnsError { max_turns: _, chat_history, prompt: _ } => {
-                                *history = *chat_history;
-                            },
-                            PromptError::PromptCancelled { chat_history, reason: _ } => {
-                                // *history = chat_history.iter().cloned().collect();
-                                *history = *chat_history;
-                            },
-                            _ => {},
-                        }
-                    }
+                    tracing::error!("stream error: {e:?}");
+                    stream_error = Some(e);
                     break;
                 }
             }
+        }
+
+        // A partially received narration is still useful context and is already visible to the
+        // player, so remember it if no complete history is available.
+        let preserve_partial = |history: &mut Vec<Message>, text: &str| {
+            history.push(Message::user(prompt));
+            if !text.trim().is_empty() {
+                history.push(Message::assistant(text));
+            }
+        };
+
+        if cancelled {
+            preserve_partial(history, &text_buf);
+            return Err(StreamCancelled.into());
+        }
+
+        if let Some(err) = stream_error {
+            match err {
+                StreamingError::Prompt(prompt_error) => match *prompt_error {
+                    PromptError::MaxTurnsError { max_turns, chat_history, .. } => {
+                        *history = *chat_history;
+                        anyhow::bail!(
+                            "The model did not finish within the configured max_turns ({}). Increase Max Turns or simplify the request.",
+                            max_turns
+                        );
+                    }
+                    PromptError::PromptCancelled { chat_history, reason } => {
+                        *history = *chat_history;
+                        anyhow::bail!("Generation was cancelled by the model/provider: {}", reason);
+                    }
+                    other => {
+                        preserve_partial(history, &text_buf);
+                        return Err(anyhow::Error::new(other));
+                    }
+                },
+                other => {
+                    preserve_partial(history, &text_buf);
+                    return Err(anyhow::Error::new(other));
+                }
+            }
+        }
+
+        if let Some(history_from_stream) = final_history {
+            *history = history_from_stream;
+            // Rig stores only the final turn's text in history when a turn made tool calls,
+            // while the UI streamed everything. Keep the model's memory aligned with what the
+            // player actually read so later turns don't contradict it.
+            if !text_buf.is_empty() {
+                let full_text = text_buf.clone();
+                match history.last_mut() {
+                    Some(Message::Assistant { content, .. }) => {
+                        *content = rig::OneOrMany::one(
+                            rig::completion::message::AssistantContent::text(full_text),
+                        );
+                    }
+                    _ => history.push(Message::assistant(full_text)),
+                }
+            }
+        } else {
+            preserve_partial(history, &text_buf);
+        }
+
+        // Some providers may expose the final text only in FinalResponse.
+        if text_buf.is_empty() && !final_text.is_empty() {
+            text_buf = final_text;
+            on_update(StreamUpdate::Text(text_buf.clone()));
         }
 
         Ok(text_buf)

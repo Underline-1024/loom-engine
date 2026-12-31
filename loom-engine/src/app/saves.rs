@@ -27,6 +27,13 @@ pub struct SavesState {
     note: TextArea<'static>,
     editing_action: Option<NoteEditAction>,
     pub is_processing: bool, // 🌟 新增：是否正在执行耗时操作
+    pub error_msg: Option<String>,
+}
+
+impl SavesState {
+    pub fn is_editing(&self) -> bool {
+        self.is_editing
+    }
 }
 
 impl Default for SavesState {
@@ -37,6 +44,7 @@ impl Default for SavesState {
             note: TextArea::default(),
             editing_action: None,
             is_processing: false,
+            error_msg: None,
         }
     }
 }
@@ -116,7 +124,7 @@ impl App {
     }
 
     fn render_popup(&mut self, frame: &mut Frame) {
-        if let Route::Saves(SavesState { list_state: _, is_editing, note, editing_action: _, is_processing: _ }) = &mut self.route {
+        if let Route::Saves(SavesState { list_state: _, is_editing, note, editing_action: _, is_processing: _, error_msg: _ }) = &mut self.route {
             if *is_editing {
                 let popup_area = centered_rect(60, 40, frame.area());
                 frame.render_widget(Clear, popup_area);
@@ -190,6 +198,11 @@ impl App {
     }
 
     fn render_save_details(&mut self, frame: &mut Frame, area: Rect) {
+        let error_msg = if let Route::Saves(state) = &self.route {
+            state.error_msg.clone()
+        } else {
+            None
+        };
         let details_block = Block::default()
             .borders(Borders::ALL)
             .title(" Save Details ")
@@ -218,7 +231,7 @@ impl App {
                     .map(|p| p.name().to_string())
                     .unwrap_or_else(|| "Unknown".to_string());
 
-                let text = vec![
+                let mut text = vec![
                     Line::from(vec![
                         Span::styled("Project: ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
                         Span::from(project_name),
@@ -239,6 +252,13 @@ impl App {
                         Span::from(&meta.main_filename),
                     ]),
                 ];
+                if let Some(error) = error_msg {
+                    text.push(Line::from(""));
+                    text.push(Line::from(Span::styled(
+                        format!("⚠ {}", error),
+                        Style::default().fg(Color::Red),
+                    )));
+                }
 
                 let paragraph = Paragraph::new(text)
                     .block(details_block)
@@ -277,6 +297,14 @@ impl App {
                     Line::from(vec![Span::styled("Esc: Back to MainMenu", Style::default().fg(Color::DarkGray))]),
                 ];
 
+                let mut help_text = help_text;
+                if let Some(error) = error_msg {
+                    help_text.push(Line::from(""));
+                    help_text.push(Line::from(Span::styled(
+                        format!("⚠ {}", error),
+                        Style::default().fg(Color::Red),
+                    )));
+                }
                 let paragraph = Paragraph::new(help_text)
                     .block(details_block)
                     .alignment(Alignment::Center);
@@ -372,6 +400,7 @@ impl App {
                 // 🌟 设置加载状态
                 if let Route::Saves(state) = &mut self.route {
                     state.is_processing = true;
+                    state.error_msg = None;
                 }
 
                 let game_mode = project.config().mode.clone();
@@ -379,14 +408,16 @@ impl App {
                 
                 // 🌟 后台异步执行，不阻塞 UI
                 tokio::spawn(async move {
-                    let result = project.save(false, None, Some(note), Some((&*narrator, game_mode, &prompt))).await;
-                    
-                    if let Err(e) = result {
+                    let result = project
+                        .save(false, None, Some(note), Some((&*narrator, game_mode, &prompt)))
+                        .await
+                        .map(|_| ())
+                        .map_err(|e| format!("{:#}", e));
+                    if let Err(e) = &result {
                         tracing::error!("Failed to create new save: {}", e);
                     }
-                    
                     // 通知主循环操作完成
-                    let _ = tx.send(AppEvent::SaveOperationCompleted);
+                    let _ = tx.send(AppEvent::SaveOperationCompleted(result));
                 });
             }
             NoteEditAction::SaveAs(ts) => {
@@ -401,35 +432,45 @@ impl App {
                 if let Some(mut meta) = meta_clone {
                     if let Route::Saves(state) = &mut self.route {
                         state.is_processing = true;
+                        state.error_msg = None;
                     }
 
                     tokio::spawn(async move {
-                        let result = project.save(false, Some(&mut meta), Some(note), None).await;
-                        
-                        if let Err(e) = result {
+                        let result = project
+                            .save(false, Some(&mut meta), Some(note), None)
+                            .await
+                            .map(|_| ())
+                            .map_err(|e| format!("{:#}", e));
+                        if let Err(e) = &result {
                             tracing::error!("Failed to save as: {}", e);
                         }
-                        
-                        let _ = tx.send(AppEvent::SaveOperationCompleted);
+                        let _ = tx.send(AppEvent::SaveOperationCompleted(result));
                     });
                 }
             }
             NoteEditAction::EditNote(ts) => {
                 // 编辑备注是本地文件操作，很快，同步执行即可
+                let mut update_error = None;
                 if let Some(metas) = &mut self.current_save_metas {
                     if let Some(Ok(meta)) = metas.iter_mut().find(|r| r.as_ref().map_or(false, |m| m.timestamp == ts)) {
-                        let _ = project.update_save_note(meta, note);
+                        if let Err(e) = project.update_save_note(meta, note) {
+                            update_error = Some(format!("{:#}", e));
+                        }
                     }
                 }
                 let _ = self.refresh_saves();
+                if let Route::Saves(state) = &mut self.route {
+                    state.error_msg = update_error;
+                }
             }
         }
     }
 
     // 🌟 新增：异步操作完成后的回调
-    pub fn on_save_operation_completed(&mut self) {
+    pub fn on_save_operation_completed(&mut self, result: Result<(), String>) {
         if let Route::Saves(state) = &mut self.route {
             state.is_processing = false;
+            state.error_msg = result.err();
         }
         let _ = self.refresh_saves();
     }

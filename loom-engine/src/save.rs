@@ -49,7 +49,7 @@ impl SaveData {
     }
     pub fn add_item(&mut self, name: &str, amount:u64) -> u64 {
         let count = self.inventory.entry(name.to_string()).or_insert(0);
-        *count += amount;
+        *count = count.saturating_add(amount);
         *count
     }
     pub fn remove_item(&mut self, name: &str, amount: u64) -> Result<u64, anyhow::Error> {
@@ -62,9 +62,9 @@ impl SaveData {
                 Ok(amount)
             }
             Some(count) => {
-                // Not enough items, remove all and return error
+                // Not enough items: leave the inventory unchanged so a failed tool call
+                // cannot silently wipe the player's items.
                 let remaining = *count;
-                self.inventory.remove(name);
                 Err(anyhow::anyhow!(
                     "Not enough '{}' in inventory: have {}, tried to remove {}",
                     name, remaining, amount
@@ -91,10 +91,14 @@ impl SaveData {
         self.stats.extend(stats);
     }
     pub fn remove_stats(&mut self, stats: &[String]) -> anyhow::Result<()> {
+        // Validate first so the operation is all-or-nothing.
         for stat in stats {
-            if self.stats.remove(stat).is_none() {
+            if !self.stats.contains_key(stat) {
                 anyhow::bail!("Stat '{}' does not exist", stat);
             }
+        }
+        for stat in stats {
+            self.stats.remove(stat);
         }
         Ok(())
     }

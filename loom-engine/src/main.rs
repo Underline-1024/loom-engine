@@ -1,12 +1,13 @@
 //! LLM-driven RPG engine - main entry point.
 use std::io::stdout;
 use std::sync::OnceLock;
+use std::time::Duration;
 use anyhow::Result;
-use crossterm::event::{self, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, EnableMouseCapture, Event, KeyCode, KeyEventKind};
 use crossterm::execute;
 use loom_engine::app::settings::SettingsState;
 use loom_engine::{llm::Narrator, app::create::CreateState};
-use loom_engine::llm::tool::builtin_tools::{init_save_data, reset_save_data};
+use loom_engine::llm::tool::builtin_tools::init_save_data;
 use loom_engine::config::{GameMode, LlmConfig};
 use ratatui::widgets::ListState;
 use tracing_subscriber::layer::SubscriberExt;
@@ -54,7 +55,7 @@ async fn main() -> Result<()> {
     
     // 1. 正常创建和初始化 Narrator
     let narrator_instance = Narrator::new();
-    let dynamic_tool_count = 5;
+    let dynamic_tool_count = loom_engine::llm::DYNAMIC_TOOL_COUNT;
     let llm_config = LlmConfig::load()?;
     narrator_instance.init(&llm_config, dynamic_tool_count).await?;
     
@@ -85,6 +86,10 @@ async fn main() -> Result<()> {
     if let Ok(mut app) = App::new() {
         let mut terminal = ratatui::init();
         execute!(stdout(), EnableMouseCapture).unwrap();
+        // Redraw periodically so the processing spinner and elapsed time stay alive while the
+        // model is thinking (before the first streamed token arrives).
+        let mut ticker = tokio::time::interval(Duration::from_millis(120));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
             // 绘制
@@ -103,18 +108,26 @@ async fn main() -> Result<()> {
             
             // 异步等待按键
             tokio::select! {
+                _ = ticker.tick() => {},
                 Some(event) = rx.recv() => {
                     match event {
                         // 1. 窗口大小改变：什么都不做，直接 fall through 到下一次循环触发重绘
                         AppEvent::Resize => {},
+
+                        AppEvent::LlmChunk(chunk) => {
+                            app.on_llm_chunk(&chunk);
+                        },
+
+                        AppEvent::LlmToolCall(name) => {
+                            app.on_llm_tool_call(&name);
+                        },
+
+                        AppEvent::LlmToolResult(name) => {
+                            app.on_llm_tool_result(&name);
+                        },
                         
                         AppEvent::LlmResponse(response) => {
                             app.handle_llm_response(&response).await;
-                            
-                            if let Route::Gameplay(state) = &mut app.route {
-                                state.is_processing = false;
-                                state.dialogue_scroll_offset = usize::MAX; 
-                            }
                             
                             // 🧹 同样清理 AI 思考期间积压的按键
                             while let Ok(evt) = rx.try_recv() {
@@ -124,13 +137,14 @@ async fn main() -> Result<()> {
                                 }
                             }
                         },
+
+                        AppEvent::LlmCancelled => {
+                            app.handle_llm_cancelled();
+                        },
                         
                         AppEvent::LlmError(err) => {
                             // 发生错误时，显示系统提示并关闭 Loading
-                            app.add_dialogue("System", format!("LLM Error: {}", err));
-                            if let Route::Gameplay(state) = &mut app.route {
-                                state.is_processing = false;
-                            }
+                            app.handle_llm_error(&err);
                         },
                         AppEvent::ProjectCreated(result) => {
                             // 确保当前还在 Create 页面
@@ -166,6 +180,15 @@ async fn main() -> Result<()> {
                             if key_code == KeyCode::Esc && matches!(app.route, Route::MainMenu) {
                                 break;
                             }
+
+                            // Esc handled by an inline editor (input box / note editor) should only
+                            // close that editor, not leave the whole page.
+                            let escape_consumed_locally = key_code == KeyCode::Esc && match &app.route {
+                                Route::Gameplay(state) => state.is_editing || state.is_processing,
+                                Route::Saves(state) => state.is_editing() || state.is_processing,
+                                Route::Create(state) => state.is_processing,
+                                _ => false,
+                            };
                             
                             // 路由按键分发
                             match app.route {
@@ -193,14 +216,17 @@ async fn main() -> Result<()> {
                                 Route::Gameplay(_) => app.handle_gameplay_input(key_event, narrator.clone(), tx.clone()).await,
                                 Route::Create(_) => app.handle_create_input(key_event, narrator.clone(), tx.clone()).await,
                                 Route::Projects(_) => app.handle_projects_input(key_event),
-                                Route::Settings(_) => app.handle_settings_input(key_event).await,
+                                Route::Settings(_) => app.handle_settings_input(key_event, narrator.clone()).await,
                                 Route::Saves(_) => app.handle_saves_input(key_event, narrator.clone(), tx.clone()).await,
                                 Route::Help => {},
                                 Route::Error(_) => {},
                             }
                             
                             // 非主菜单界面按 Esc 返回主菜单
-                            if key_code == KeyCode::Esc && !matches!(app.route, Route::MainMenu) {
+                            if key_code == KeyCode::Esc
+                                && !matches!(app.route, Route::MainMenu)
+                                && !escape_consumed_locally
+                            {
                                 // 🔒 检查当前页面是否正在执行耗时操作，如果是，则屏蔽全局 Esc 返回
                                 let is_processing = match &app.route {
                                     Route::Saves(state) => state.is_processing,
@@ -214,8 +240,8 @@ async fn main() -> Result<()> {
                                 }
                             }
                         },
-                        AppEvent::SaveOperationCompleted => {
-                            app.on_save_operation_completed();
+                        AppEvent::SaveOperationCompleted(result) => {
+                            app.on_save_operation_completed(result);
                             
                             // 🧹 清理积压的键盘事件（防止 Loading 期间的幽灵按键和秒退）
                             while let Ok(evt) = rx.try_recv() {

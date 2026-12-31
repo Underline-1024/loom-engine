@@ -4,17 +4,24 @@ use loom_engine::config::GameMode;
 use loom_engine::llm::tool::builtin_tools::*;
 use loom_engine::llm::tool::Tool;
 use serde_json::json;
-use std::sync::Once;
+use std::sync::{Mutex, MutexGuard, Once, OnceLock};
 
 static INIT: Once = Once::new();
+static TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
-/// Initialize test state (only once)
-fn setup() {
+/// Serialize tests and return a guard so the shared global save state can't be reset by a
+/// concurrently running test.
+fn setup() -> MutexGuard<'static, ()> {
+    let guard = TEST_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     INIT.call_once(|| {
         init_save_data(GameMode::Author);
     });
     // Reset state for each test
     reset_state();
+    guard
 }
 
 /// Reset state for each test
@@ -30,7 +37,7 @@ fn reset_state() {
 
 #[test]
 fn test_add_item() {
-    setup();
+    let _guard = setup();
     
     let tool = AddItem;
     let args = json!({"name": "sword", "amount": 5});
@@ -44,7 +51,7 @@ fn test_add_item() {
 
 #[test]
 fn test_add_new_item() {
-    setup();
+    let _guard = setup();
 
     // Add a new item
     let tool = AddItem;
@@ -57,7 +64,7 @@ fn test_add_new_item() {
 
 #[test]
 fn test_add_existing_item() {
-    setup();
+    let _guard = setup();
 
     // Add item first
     AddItem.execute(json!({"name": "elixir", "amount": 2})).unwrap();
@@ -73,7 +80,7 @@ fn test_add_existing_item() {
 
 #[test]
 fn test_add_multiple_items() {
-    setup();
+    let _guard = setup();
     let tool = AddItem;
     
     // Add first batch
@@ -89,7 +96,7 @@ fn test_add_multiple_items() {
 
 #[test]
 fn test_remove_item() {
-    setup();
+    let _guard = setup();
 
     // First add items
     AddItem.execute(json!({"name": "gold", "amount": 10})).unwrap();
@@ -105,7 +112,7 @@ fn test_remove_item() {
 
 #[test]
 fn test_remove_item_not_enough() {
-    setup();
+    let _guard = setup();
 
     // Add items
     AddItem.execute(json!({"name": "silver", "amount": 5})).unwrap();
@@ -118,11 +125,15 @@ fn test_remove_item_not_enough() {
     assert!(result.is_err());
     let err = result.unwrap_err();
     assert!(err.to_string().contains("Not enough"));
+
+    // A failed removal must not wipe the remaining items.
+    let output = GetItemCount.execute(json!({"name": "silver"})).unwrap();
+    assert_eq!(output.value, json!(5));
 }
 
 #[test]
 fn test_remove_item_not_found() {
-    setup();
+    let _guard = setup();
 
     // Try to remove non-existent item
     let tool = RemoveItem;
@@ -136,7 +147,7 @@ fn test_remove_item_not_found() {
 
 #[test]
 fn test_has_item() {
-    setup();
+    let _guard = setup();
 
     // Add item first
     AddItem.execute(json!({"name": "ring", "amount": 1})).unwrap();
@@ -156,7 +167,7 @@ fn test_has_item() {
 
 #[test]
 fn test_get_item_count() {
-    setup();
+    let _guard = setup();
 
     // Add items
     AddItem.execute(json!({"name": "arrow", "amount": 20})).unwrap();
@@ -176,7 +187,7 @@ fn test_get_item_count() {
 
 #[test]
 fn test_clear_inventory() {
-    setup();
+    let _guard = setup();
 
     // Add items
     AddItem.execute(json!({"name": "test_item", "amount": 100})).unwrap();
@@ -193,11 +204,23 @@ fn test_clear_inventory() {
     assert_eq!(output.value, json!(0));
 }
 
+#[test]
+fn test_list_inventory() {
+    let _guard = setup();
+    AddItem.execute(json!({"name": "potion", "amount": 2})).unwrap();
+    AddItem.execute(json!({"name": "axe", "amount": 1})).unwrap();
+
+    let output = ListInventory.execute(json!({})).unwrap();
+    let items: Vec<(String, u64)> = serde_json::from_value(output.value).unwrap();
+    assert_eq!(items, vec![("axe".to_string(), 1), ("potion".to_string(), 2)]);
+    assert!(output.description.contains("axe"));
+}
+
 // ============ Stat Management Tests ============
 
 #[test]
 fn test_add_numeric_stat() {
-    setup();
+    let _guard = setup();
 
     let tool = AddNumericStat;
     let args = json!({
@@ -217,7 +240,7 @@ fn test_add_numeric_stat() {
 
 #[test]
 fn test_add_tag_stat() {
-    setup();
+    let _guard = setup();
 
     let tool = AddTagStat;
     let args = json!({"name": "HasMetKing"});
@@ -229,7 +252,7 @@ fn test_add_tag_stat() {
 
 #[test]
 fn test_has_stat() {
-    setup();
+    let _guard = setup();
 
     // Add stat first
     AddNumericStat.execute(json!({
@@ -256,7 +279,7 @@ fn test_has_stat() {
 
 #[test]
 fn test_get_stat_value() {
-    setup();
+    let _guard = setup();
 
     // Add stat
     AddNumericStat.execute(json!({
@@ -278,7 +301,7 @@ fn test_get_stat_value() {
 
 #[test]
 fn test_add_to_stat() {
-    setup();
+    let _guard = setup();
 
     // Add stat first
     AddNumericStat.execute(json!({
@@ -300,7 +323,7 @@ fn test_add_to_stat() {
 
 #[test]
 fn test_sub_from_stat() {
-    setup();
+    let _guard = setup();
 
     // Add stat first
     AddNumericStat.execute(json!({
@@ -322,7 +345,7 @@ fn test_sub_from_stat() {
 
 #[test]
 fn test_list_stat_names() {
-    setup();
+    let _guard = setup();
 
     // Add some stats
     AddNumericStat.execute(json!({
@@ -347,7 +370,7 @@ fn test_list_stat_names() {
 
 #[test]
 fn test_remove_stats() {
-    setup();
+    let _guard = setup();
 
     // Add stat first
     AddNumericStat.execute(json!({
@@ -373,7 +396,7 @@ fn test_remove_stats() {
 
 #[test]
 fn test_set_stat_value() {
-    setup();
+    let _guard = setup();
 
     // Add stat first
     AddNumericStat.execute(json!({
@@ -406,7 +429,7 @@ fn test_set_stat_value() {
 
 #[test]
 fn test_get_nonexistent_stat() {
-    setup();
+    let _guard = setup();
 
     let tool = GetStatValue;
     let args = json!({"name": "NonExistent"});
@@ -419,7 +442,7 @@ fn test_get_nonexistent_stat() {
 
 #[test]
 fn test_add_to_nonexistent_stat() {
-    setup();
+    let _guard = setup();
 
     let tool = AddToStat;
     let args = json!({"name": "NonExistent", "amount": 10});
@@ -430,7 +453,7 @@ fn test_add_to_nonexistent_stat() {
 
 #[test]
 fn test_invalid_stat_range() {
-    setup();
+    let _guard = setup();
 
     let tool = AddNumericStat;
     // value outside range
@@ -445,4 +468,43 @@ fn test_invalid_stat_range() {
     let result = tool.execute(args);
     
     assert!(result.is_err());
+}
+
+#[test]
+fn test_add_existing_stat_is_rejected() {
+    let _guard = setup();
+    let args = json!({
+        "name": "Health",
+        "value": 100,
+        "min": 0,
+        "max": 100,
+        "include_min": true,
+        "include_max": true
+    });
+    AddNumericStat.execute(args.clone()).unwrap();
+
+    // Creating it again must fail instead of silently resetting the current value.
+    AddToStat.execute(json!({"name": "Health", "amount": -30})).unwrap();
+    let result = AddNumericStat.execute(args);
+    assert!(result.is_err());
+    let output = GetStatValue.execute(json!({"name": "Health"})).unwrap();
+    assert_eq!(output.value, json!(70));
+}
+
+#[test]
+fn test_remove_stats_is_all_or_nothing() {
+    let _guard = setup();
+    AddNumericStat.execute(json!({
+        "name": "KeepMe",
+        "value": 10,
+        "min": 0,
+        "max": 100,
+        "include_min": true,
+        "include_max": true
+    })).unwrap();
+
+    let result = RemoveStats.execute(json!({"names": ["KeepMe", "Missing"]}));
+    assert!(result.is_err());
+    let output = HasStat.execute(json!({"name": "KeepMe"})).unwrap();
+    assert_eq!(output.value, json!(true));
 }

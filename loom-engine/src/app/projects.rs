@@ -1,16 +1,16 @@
 use chrono::DateTime;
 use ratatui::{
-    layout::{Alignment, Constraint, Direction, Layout, Rect}, style::{Color, Modifier, Style}, text::{Line, Span, Text}, widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap}, Frame
+    layout::{Alignment, Constraint, Direction, Layout, Rect}, style::{Color, Modifier, Style}, text::{Line, Span, Text}, widgets::{Block, Borders, List, ListItem, Paragraph, Wrap}, Frame
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use anyhow::{bail, Result};
 use std::fs;
 
-use crate::{app::App, save::SaveData};
+use crate::app::App;
 use crate::project::{list_projects, Project};
 use crate::app::Route;
 use crate::config::GameMode;
-use super::{create::CreateState, gameplay::GameplayState, saves::SavesState};
+use super::{create::CreateState, saves::SavesState};
 
 impl App {
     pub fn select_project(&mut self, id: i64) -> Result<()> {

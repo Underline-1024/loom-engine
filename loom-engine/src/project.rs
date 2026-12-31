@@ -29,7 +29,11 @@ impl Project {
             config,
             timestamp: Utc::now().timestamp_millis(),
         };
-        let _ = project.save(false, None, None, Some((narrator, game_mode, prompt))).await;
+        if let Err(err) = project.save(false, None, None, Some((narrator, game_mode, prompt))).await {
+            // Don't leave a half-initialized project behind when world initialization fails.
+            let _ = fs::remove_dir_all(&project.path);
+            return Err(err.context(format!("Failed to initialize project '{}'", project.config.name)));
+        }
         Ok(project)
     }
     pub fn open(name: &str, update_timestamp: bool) -> Result<Self> {
@@ -148,7 +152,7 @@ impl Project {
         narrator_gamemode_prompt: Option<(&Narrator, GameMode, &str)>
     ) -> Result<SaveMeta> {
         let data = save_data();
-        let note = note.unwrap_or_default();
+        let note = note;
 
         if overwrite {
             // 覆盖模式：直接修改原文件
@@ -164,12 +168,14 @@ impl Project {
                 bail!("Meta file not found: {:?}", meta_path);
             }
 
-            // 更新时间戳和备注
+            // 更新时间戳和备注（未提供备注时保留原备注，避免 /save 清空备注）
             let ts = Utc::now().timestamp_millis();
             let new_save_path = save_path.parent().unwrap().join(format!("save_{}.json", ts));
             let new_meta_path = meta_path.parent().unwrap().join(format!("save_{}.meta.json", ts));
             meta.timestamp = ts;
-            meta.note = note;
+            if let Some(note) = note.clone() {
+                meta.note = note;
+            }
             meta.main_filename = new_save_path.file_name().unwrap().to_str().unwrap().into();
 
             // 覆盖写入
@@ -210,25 +216,29 @@ impl Project {
                     2. Only perform tool calls. Do not output any additional text.",
                     prompt
                 );
-                let _ = n.stream_narrate(&init_stats_prompt, &mut raw_history).await;
+                n.stream_narrate_silent(&init_stats_prompt, &mut raw_history)
+                    .await
+                    .context("Failed to initialize starting stats and inventory")?;
 
                 let init_prologue_prompt = format!(
                     "[WORLD SETTING]\n{}\n\n\
                     [INITIALIZATION DIRECTIVE]\n\
                     CRITICAL LANGUAGE CONSTRAINT: ALL generated content MUST be written in the same language as the world setting provided above.\n\n\
                     Based on this world setting, generate an immersive opening prologue.\n\n\
-                    CRITICAL TOOL CONSTRAINT: You MUST use the designated dialogue/narration tool to output the prologue. Do NOT return the text as a plain assistant message.\n\n\
-                    CRITICAL MARKDOWN CONSTRAINT: ALL content passed to the dialogue/narration tool MUST be clean, beautiful, TUI-friendly Markdown. Use short paragraphs, blank lines, blockquotes for quoted speech or inscriptions, bold for important objects or warnings, italics for emphasis, and fenced code blocks only for diegetic terminals, logs, spells, or system messages. Do NOT use HTML, images, Mermaid diagrams, raw ANSI escape codes, complex tables, deeply nested lists, or overly wide ASCII art.\n\n\
-                    LENGTH GUIDANCE: The prologue should be concise — around 1 to 3 narration tool calls. If you can capture the atmosphere in a single well-crafted call, that's perfectly fine. Keep each call focused and evocative rather than sprawling. Avoid repeating the same idea across multiple calls.\n\n\
+                    CRITICAL OUTPUT CONSTRAINT: Write the prologue directly as your final assistant message so it can stream to the player. Do NOT wrap it in JSON or code fences. Do NOT use any tool to record narration; this step needs no tool calls at all.\n\n\
+                    CRITICAL MARKDOWN CONSTRAINT: The prologue MUST be clean, beautiful, TUI-friendly Markdown. Use short paragraphs, blank lines, blockquotes for quoted speech or inscriptions, bold for important objects or warnings, italics for emphasis, and fenced code blocks only for diegetic terminals, logs, spells, or system messages. Do NOT use HTML, images, Mermaid diagrams, raw ANSI escape codes, complex tables, deeply nested lists, or overly wide ASCII art.\n\n\
+                    LENGTH GUIDANCE: The prologue should be concise — normally 1 to 3 short paragraphs. Keep it focused and evocative rather than sprawling. Avoid repeating the same idea.\n\n\
                     Rules:\n\
                     1. Focus solely on environmental descriptions, atmosphere, and background lore.\n\
                     2. Do NOT describe any actions, thoughts, or choices of the player character.\n\
                     3. Do NOT end with a question or a prompt asking for the player's next action.\n\
-                    4. Output ONLY the raw text of the prologue via the tool. Do not include any conversational filler, greetings, meta-text, or attribute/item definitions.\n\
+                    4. Output ONLY the prologue narration in your final assistant message. Do not include any conversational filler, greetings, meta-text, or attribute/item definitions.\n\
                     5. This prologue is the FINAL initialization step. Once it is generated, the initialization phase is complete and the game officially begins. The prologue must end at a natural starting point where the player character is present in the scene and ready to act, so the player can immediately take over from this moment. Do NOT add any closing remarks, summaries, or transitional text indicating the prologue has ended.",
                     prompt
                 );
-                let _ = n.stream_narrate(&init_prologue_prompt, &mut raw_history).await;
+                n.stream_narrate_silent(&init_prologue_prompt, &mut raw_history)
+                    .await
+                    .context("Failed to generate the opening prologue")?;
                 
                 let data = save_data();
                 let mut guard = data.lock().unwrap();
@@ -238,7 +248,7 @@ impl Project {
 
             let ts = Utc::now().timestamp_millis();
             
-            let mut new_meta = SaveMeta::new(note);
+            let mut new_meta = SaveMeta::new(note.unwrap_or_default());
             new_meta.timestamp = ts;
             new_meta.main_filename = format!("save_{}.json", ts);
 

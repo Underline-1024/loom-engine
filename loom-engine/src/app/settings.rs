@@ -8,6 +8,8 @@ use ratatui_textarea::{TextArea, WrapMode};
 use super::{App, Route};
 use std::path::PathBuf;
 use std::fs;
+use std::sync::Arc;
+use crate::llm::{Narrator, DYNAMIC_TOOL_COUNT};
 
 #[derive(Debug, Clone, Default)]
 pub enum SettingsField {
@@ -76,7 +78,7 @@ impl Default for SettingsState {
 }
 
 impl App {
-    pub async fn handle_settings_input(&mut self, event: KeyEvent) {
+    pub async fn handle_settings_input(&mut self, event: KeyEvent, narrator: Arc<Narrator>) {
         if let Route::Settings(ref mut state) = self.route {
             let key = event.code;
         
@@ -213,8 +215,19 @@ impl App {
                             }
                         }
                         
-                        state.error_msg = None;
-                        self.route = Route::MainMenu;
+                        // Apply the new settings to the live narrator so no restart is required.
+                        match narrator.reload(&config, DYNAMIC_TOOL_COUNT).await {
+                            Ok(()) => {
+                                state.error_msg = None;
+                                self.route = Route::MainMenu;
+                            }
+                            Err(e) => {
+                                state.error_msg = Some(format!(
+                                    "Settings were saved, but applying them failed: {:#}",
+                                    e
+                                ));
+                            }
+                        }
                     }
                 }
             }

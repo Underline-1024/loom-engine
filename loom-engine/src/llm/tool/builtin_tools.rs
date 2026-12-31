@@ -50,20 +50,24 @@ pub fn reset_save_data(game_mode: GameMode) {
 
 // ============ Item Management Tools ============
 
-/// Add items to inventory.
+/// Add items to the player's inventory. Use only when the narrative actually grants the item(s).
 #[tool(
     result_doc = "Added {value} {name}(s). Total: {value}",
     param = (name, "Item name"),
     param = (amount, "Quantity to add"),
     embedding_doc = "Add items to player inventory"
 )]
-pub fn add_item(name: String, amount: u64) -> u64 {
+pub fn add_item(name: String, amount: u64) -> Result<u64> {
+    let name = validate_name(&name, "Item")?;
+    if amount == 0 {
+        bail!("Amount must be greater than zero");
+    }
     let data = save_data();
     let mut guard = data.lock().unwrap();
-    guard.add_item(&name, amount)
+    Ok(guard.add_item(&name, amount))
 }
 
-/// Remove items from inventory.
+/// Remove items that are consumed, lost, traded, or destroyed. Fails if the player does not have enough; check with get_item_count first.
 #[tool(
     result_doc = "Removed {value} {name}(s)",
     param = (name, "Item name to remove"),
@@ -71,12 +75,16 @@ pub fn add_item(name: String, amount: u64) -> u64 {
     embedding_doc = "Remove items from player inventory"
 )]
 pub fn remove_item(name: String, amount: u64) -> Result<u64> {
+    let name = validate_name(&name, "Item")?;
+    if amount == 0 {
+        bail!("Amount must be greater than zero");
+    }
     let data = save_data();
     let mut guard = data.lock().unwrap();
     guard.remove_item(&name, amount)
 }
 
-/// Clear all items from inventory.
+/// Remove ALL items from the inventory. Use only for a total loss of assets or an explicit inventory reset.
 #[tool(
     result_doc = "Inventory cleared.",
     embedding_doc = "Clear all items from player inventory"
@@ -87,33 +95,48 @@ pub fn clear_inventory() {
     guard.clear_inventory();
 }
 
-/// Check if player has a specific item.
+/// Check whether the player currently has a specific item. Use before narrating actions that require it.
 #[tool(
     result_doc = "Player has {name}: {value}",
     param = (name, "Item name to check"),
     embedding_doc = "Check if player has a specific item in inventory"
 )]
 pub fn has_item(name: String) -> bool {
+    let name = name.trim();
     let data = save_data();
     let guard = data.lock().unwrap();
-    guard.has_item(&name)
+    guard.has_item(name)
 }
 
-/// Get the count of a specific item.
+/// Get how many of a specific item the player currently has (0 if absent).
 #[tool(
     result_doc = "Player has {value} {name}(s).",
     param = (name, "Item name"),
     embedding_doc = "Get the count of a specific item in player inventory"
 )]
 pub fn get_item_count(name: String) -> u64 {
+    let name = name.trim();
     let data = save_data();
     let guard = data.lock().unwrap();
-    guard.item_count(&name)
+    guard.item_count(name)
+}
+
+/// List every item currently in the player's inventory with its exact name and count. Use this when unsure of item names before modifying or referencing them.
+#[tool(
+    result_doc = "Inventory: {value}",
+    embedding_doc = "List all items in the player inventory with exact names and counts"
+)]
+pub fn list_inventory() -> Vec<(String, u64)> {
+    let data = save_data();
+    let guard = data.lock().unwrap();
+    let mut items: Vec<(String, u64)> = guard.inventory.iter().map(|(k, v)| (k.clone(), *v)).collect();
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    items
 }
 
 // ============ Stat Management Tools ============
 
-/// Add a numeric stat with limits.
+/// Create a NEW numeric stat with a value and inclusive/exclusive limits. Fails if a stat with that exact name already exists; use set_stat_value or add_to_stat for existing stats.
 #[tool(
     result_doc = "Added numeric stat {name} = {value} (range: {min}-{max})",
     param = (name, "Stat name, e.g., 'Health', 'Mana', 'Attack'"),
@@ -132,69 +155,90 @@ pub fn add_numeric_stat(
     include_min: bool,
     include_max: bool,
 ) -> Result<()> {
+    let name = validate_name(&name, "Stat")?;
     let data = save_data();
     let mut guard = data.lock().unwrap();
+    if guard.has_stat(&name) {
+        bail!("Stat '{}' already exists; use set_stat_value or add_to_stat to change it", name);
+    }
     let lim = Lim::new(value, min, max, include_min, include_max)?;
     guard.add_stats(vec![(name, Stat::Numeric(lim))]);
     Ok(())
 }
 
-/// Add a tag/flag stat.
+/// Create a NEW tag/flag stat (e.g. HasMetKing, Cursed). Fails if a stat with that exact name already exists.
 #[tool(
     result_doc = "Added tag stat: {name}",
     param = (name, "Tag/flag name, e.g., 'HasMetKing', 'Cursed'"),
     embedding_doc = "Add a tag/flag stat (e.g., HasMetKing, Cursed)"
 )]
 pub fn add_tag_stat(name: String) -> Result<()> {
+    let name = validate_name(&name, "Stat")?;
     let data = save_data();
     let mut guard = data.lock().unwrap();
+    if guard.has_stat(&name) {
+        bail!("Stat '{}' already exists", name);
+    }
     guard.add_stats(vec![(name, Stat::Tag)]);
     Ok(())
 }
 
-/// Remove stats by name.
+/// Remove one or more existing stats by exact name. Fails without changing anything if any name does not exist.
 #[tool(
     result_doc = "Removed {value} stats.",
     param = (names, "List of stat names to remove"),
     embedding_doc = "Remove stats by name"
 )]
 pub fn remove_stats(names: Vec<String>) -> Result<usize> {
+    let mut names: Vec<String> = names
+        .into_iter()
+        .map(|n| validate_name(&n, "Stat"))
+        .collect::<Result<Vec<_>>>()?;
+    if names.is_empty() {
+        bail!("No stat names provided");
+    }
+    names.sort();
+    names.dedup();
     let data = save_data();
     let mut guard = data.lock().unwrap();
-    let _ = guard.remove_stats(&names);
+    guard.remove_stats(&names)?;
     Ok(names.len())
 }
 
-/// Check if a stat exists.
+/// Check whether a stat with the exact name exists.
 #[tool(
     result_doc = "Stat {name} exists: {value}",
     param = (name, "Stat name to check"),
     embedding_doc = "Check if a stat exists"
 )]
 pub fn has_stat(name: String) -> bool {
+    let name = name.trim();
     let data = save_data();
     let guard = data.lock().unwrap();
-    guard.has_stat(&name)
+    guard.has_stat(name)
 }
 
-/// List all stat names.
+/// List the exact names of all existing stats. Use before modifying a stat whose name you are unsure about.
 #[tool(
-    result_doc = "Stats: {value:?}",
+    result_doc = "Stats: {value}",
     embedding_doc = "List all stat names"
 )]
 pub fn list_stat_names() -> Vec<String> {
     let data = save_data();
     let guard = data.lock().unwrap();
-    guard.list_stats().keys().cloned().collect()
+    let mut names: Vec<String> = guard.list_stats().keys().cloned().collect();
+    names.sort();
+    names
 }
 
-/// Get the numeric value of a stat.
+/// Get the current numeric value of an existing numeric stat. Fails for tags or unknown names.
 #[tool(
     result_doc = "{name} = {value}",
     param = (name, "Stat name"),
     embedding_doc = "Get the numeric value of a stat"
 )]
 pub fn get_stat_value(name: String) -> Result<i64> {
+    let name = validate_name(&name, "Stat")?;
     let data = save_data();
     let guard = data.lock().unwrap();
     guard
@@ -204,7 +248,7 @@ pub fn get_stat_value(name: String) -> Result<i64> {
         .ok_or_else(|| anyhow!("Stat '{}' is not numeric", name))
 }
 
-/// Add a value to a numeric stat.
+/// Increase an existing numeric stat by `amount` (clamped by its min/max limits). Use for damage, healing, spending, rewards, etc.
 #[tool(
     result_doc = "{name} increased to {value}",
     param = (name, "Stat name"),
@@ -212,6 +256,7 @@ pub fn get_stat_value(name: String) -> Result<i64> {
     embedding_doc = "Add a value to a numeric stat"
 )]
 pub fn add_to_stat(name: String, amount: i64) -> Result<i64> {
+    let name = validate_name(&name, "Stat")?;
     let data = save_data();
     let mut guard = data.lock().unwrap();
     guard
@@ -220,7 +265,7 @@ pub fn add_to_stat(name: String, amount: i64) -> Result<i64> {
         .add(amount)
 }
 
-/// Subtract from a numeric stat.
+/// Decrease an existing numeric stat by `amount` (clamped by its min/max limits).
 #[tool(
     result_doc = "{name} decreased to {value}",
     param = (name, "Stat name"),
@@ -228,6 +273,7 @@ pub fn add_to_stat(name: String, amount: i64) -> Result<i64> {
     embedding_doc = "Subtract from a numeric stat"
 )]
 pub fn sub_from_stat(name: String, amount: i64) -> Result<i64> {
+    let name = validate_name(&name, "Stat")?;
     let data = save_data();
     let mut guard = data.lock().unwrap();
     guard
@@ -236,7 +282,7 @@ pub fn sub_from_stat(name: String, amount: i64) -> Result<i64> {
         .sub(amount)
 }
 
-/// Set a numeric stat with limits.
+/// Set an existing numeric stat to an exact value and replace its min/max limits.
 #[tool(
     result_doc = "{name} set to {value} (range: {min}-{max})",
     param = (name, "Stat name"),
@@ -255,6 +301,7 @@ pub fn set_stat_value(
     include_min: bool,
     include_max: bool,
 ) -> Result<()> {
+    let name = validate_name(&name, "Stat")?;
     let data = save_data();
     let mut guard = data.lock().unwrap();
     let lim = Lim::new(value, min, max, include_min, include_max)?;
@@ -266,12 +313,12 @@ pub fn set_stat_value(
 
 // ============ Dialogue Management Tools ============
 
-/// Add a dialogue entry to the game history.
+/// Legacy helper for appending an extra history entry. NOT used and NOT exposed to the model:
+/// narration is written directly as the assistant's final message so it can stream to the UI.
 #[tool(
     result_doc = "Added dialogue from {speaker}",
     param = (speaker, "The speaker name, e.g., 'Player', 'NPC_King', 'Narrator'"),
     param = (content, "Dialogue content (optional)"),
-    embedding_doc = "Add a dialogue entry to the game history"
 )]
 pub fn add_dialogue(speaker: String, content: Option<String>) -> Result<()> {
     let data = save_data();
@@ -291,6 +338,7 @@ pub fn all_tools() -> Vec<Value> {
         ClearInventory::definition(),
         HasItem::definition(),
         GetItemCount::definition(),
+        ListInventory::definition(),
         AddNumericStat::definition(),
         AddTagStat::definition(),
         RemoveStats::definition(),
@@ -300,11 +348,18 @@ pub fn all_tools() -> Vec<Value> {
         AddToStat::definition(),
         SubFromStat::definition(),
         SetStatValue::definition(),
-        AddDialogue::definition(),
     ]
     .into_iter()
     .map(|def| serde_json::to_value(def).unwrap_or_default())
     .collect()
+}
+
+fn validate_name(name: &str, kind: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("{} name cannot be empty", kind);
+    }
+    Ok(name.to_string())
 }
 
 // Note: Rig-enabled tools are automatically registered via the `linkme` crate.

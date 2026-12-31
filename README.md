@@ -67,7 +67,7 @@
 
     ![saves](./assets/saves.png)
 
-5.  **Enter Game**: The Gameplay page includes stat panels, inventory, dialogue history, and an input box. Use `Tab` to switch panel focus, `↑` `↓` to scroll lists or dialogue, and `←` `→` to view truncated text entries. Press `Enter` to activate the input box, type your action, and press `Enter` again to send. Wait for the model to respond.
+5.  **Enter Game**: The Gameplay page includes stat panels, inventory, dialogue history, and an input box. Use `Tab` to switch panel focus, `↑` `↓` to scroll lists or dialogue, and `←` `→` to view truncated text entries. Press `Enter` to activate the input box, type your action, and press `Enter` again to send. The model's narration is **streamed live**; press `Esc` or `Ctrl+C` while generating to cancel (the text already produced is kept).
 
     ![gameplay](./assets/gameplay.png)
 
@@ -88,17 +88,18 @@ cargo run
 
 -   **Complete Stat System & Toolchain**: Built-in numeric stats, tag-based traits, and inventory system. The LLM can read and write game state in real time via a full suite of tool functions, rather than merely generating text.
 -   **Natural Language Driven Interaction**: Players input arbitrary actions in natural language. The LLM automatically parses intent, advances the narrative, and synchronizes underlying stats and inventory state.
+-   **Streaming Narration & Controllable Generation**: Narration is rendered token-by-token, with live tool-call status and elapsed time. Requests can be cancelled at any time; on failure, partial text is kept and a clear error is shown.
 -   **Broad Model Compatibility**: Natively supports OpenAI, Anthropic, Ollama, and any local or third-party platform compatible with the OpenAI / Anthropic API standard.
 
 ## 🔮 Future Plans
 
--   [ ] Streaming output support
+-   [x] Streaming output support
 -   [ ] Plugin extension system
 -   [ ] Local vector database integration
 
 ## 📋 Settings Guide
 
->   *Note: After completing the setup, you must save the settings and restart the application for the changes to take effect.*
+>   *Saved settings are applied to the current session immediately; no restart is required.*
 
 | Field | Description |
 | :--- | :--- |
@@ -108,7 +109,7 @@ cargo run
 | **Embedding Model** | Name of the embedding model, only effective when dynamic features are enabled |
 | **Max Tokens** | Maximum token limit per single response |
 | **Max Turns** | Maximum interaction turns within a single model response (note: this refers to tool-calling/reasoning loops per response, NOT conversation history turns) |
-| **System Prompt** | Global system instructions |
+| **System Prompt** | Global system instructions. The default prompt tells the model to read/verify state, update it via tools, and then narrate directly as streamed assistant text, which is more reliable than requiring narration through a tool. |
 
 ## ⌨️ Keyboard Shortcuts
 
@@ -118,7 +119,9 @@ cargo run
 | `↑` / `↓` | Scroll lists or dialogue history | List & Dialogue panels |
 | `←` / `→` | Horizontally scroll truncated text entries | Currently highlighted list item |
 | `Tab` | Switch panel focus (Stats / Tags / Inventory / Dialogue) | Gameplay page |
-| `Esc` | Return to previous screen / Exit application (on main menu) | Global |
+| `Esc` | Return to previous screen / Exit application (on main menu); while editing, leaves the input box first; while generating, cancels generation | Global |
+| `Ctrl+C` | Cancel the in-flight response (already streamed text is kept) | Gameplay page |
+| `Home` / `End` | Jump to first list item / top or bottom of dialogue history (`End` resumes following output) | Gameplay page |
 | `Alt+Enter` / `Ctrl+O` | Insert line break | Gameplay page |
 | `Ctrl+R` | Refresh | Projects |
 | `R` | Refresh | Saves page |

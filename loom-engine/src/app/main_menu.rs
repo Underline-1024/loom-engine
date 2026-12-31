@@ -75,9 +75,10 @@ impl App {
             .split(chunks[0]);  // ← 注意：这里是 chunks[0]
         
         // 渲染标题
+        let version_title = format!("loom-engine v{}", env!("CARGO_PKG_VERSION"));
         let block = Block::default()
             .borders(Borders::ALL)
-            .title("loom-engine v0.1.0");
+            .title(version_title);
         let p = Paragraph::new(TITLE)
             .block(block)
             .alignment(Alignment::Center);
