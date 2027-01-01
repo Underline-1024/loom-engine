@@ -16,12 +16,6 @@ use crate::story::{Dialogue, parse_dialogue_segments};
 use crate::llm::tool::builtin_tools::save_data;
 use super::{App, AppEvent, Route};
 
-const OUTPUT_PROTOCOL_REMINDER: &str = "[OUTPUT PROTOCOL - MANDATORY]\n\
-- The final assistant message is Narrator-only prose. Do NOT put any character speech in it, quoted or blockquoted.\n\
-- Before the final message, call add_dialogue(speaker, content) once for EVERY spoken line by an NPC or named character.\n\
-- Use the character's exact name as speaker. Never use Narrator, System, or Player.\n\
-- The player's own words are recorded automatically; never write dialogue for the player.";
-
 fn wrap_text_lines_owned(text: Text<'_>, max_width: u16) -> Vec<Line<'static>> {
     let mut wrapped_lines = Vec::new();
     let max_width = max_width.max(1) as usize;
@@ -630,7 +624,7 @@ impl App {
         };
 
         let narrator_clone = narrator.clone();
-        let model_prompt = format!("{}\n\n[PLAYER INPUT]\n{}", OUTPUT_PROTOCOL_REMINDER, input);
+        let input_clone = input.to_string();
         let update_tx = tx.clone();
 
         tokio::spawn(async move {
@@ -644,7 +638,7 @@ impl App {
                 let _ = update_tx.send(event);
             };
             let result = narrator_clone
-                .stream_narrate(&model_prompt, &mut history, &mut on_update, Some(cancel_rx))
+                .stream_narrate(&input_clone, &mut history, &mut on_update, Some(cancel_rx))
                 .await;
 
             {
