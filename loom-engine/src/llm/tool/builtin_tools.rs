@@ -313,18 +313,32 @@ pub fn set_stat_value(
 
 // ============ Dialogue Management Tools ============
 
-/// Legacy helper for appending an extra history entry. NOT used and NOT exposed to the model:
-/// narration is written directly as the assistant's final message so it can stream to the UI.
+/// Record a character's spoken words as a separate speaker-attributed dialogue entry. Use this for
+/// every in-world utterance by an NPC or named character. Never use it for narrator prose, and
+/// never use Narrator, System, or Player as the speaker.
 #[tool(
-    result_doc = "Added dialogue from {speaker}",
-    param = (speaker, "The speaker name, e.g., 'Player', 'NPC_King', 'Narrator'"),
-    param = (content, "Dialogue content (optional)"),
+    result_doc = "Recorded {speaker}'s line",
+    param = (speaker, "Exact character name, e.g., '米拉', 'Guard Captain'"),
+    param = (content, "The spoken words only. Do not include the speaker name; clean Markdown is allowed."),
+    embedding_doc = "Record character dialogue and NPC speech under the speaking character's name"
 )]
-pub fn add_dialogue(speaker: String, content: Option<String>) -> Result<()> {
+pub fn add_dialogue(speaker: String, content: String) -> Result<()> {
+    let speaker = validate_name(&speaker, "Speaker")?;
+    let lower = speaker.to_ascii_lowercase();
+    if matches!(lower.as_str(), "narrator" | "system" | "player" | "旁白") {
+        bail!(
+            "Reserved speaker '{}'; use a character name for speech and keep narration in the final assistant message",
+            speaker
+        );
+    }
+    let content = content.trim();
+    if content.is_empty() {
+        bail!("Dialogue content cannot be empty");
+    }
     let data = save_data();
     let mut guard = data.lock().unwrap();
     let dialogues = &mut guard.history;
-    dialogues.push(Dialogue::new(speaker, content));
+    dialogues.push(Dialogue::new(speaker, Some(content.to_string())));
     Ok(())
 }
 
@@ -348,6 +362,7 @@ pub fn all_tools() -> Vec<Value> {
         AddToStat::definition(),
         SubFromStat::definition(),
         SetStatValue::definition(),
+        AddDialogue::definition(),
     ]
     .into_iter()
     .map(|def| serde_json::to_value(def).unwrap_or_default())

@@ -508,3 +508,42 @@ fn test_remove_stats_is_all_or_nothing() {
     let output = HasStat.execute(json!({"name": "KeepMe"})).unwrap();
     assert_eq!(output.value, json!(true));
 }
+
+#[test]
+fn test_add_character_dialogue_records_speaker() {
+    let _guard = setup();
+    let output = AddDialogue
+        .execute(json!({
+            "speaker": "米拉",
+            "content": "“止血膏？八个铜子一份。”"
+        }))
+        .unwrap();
+    assert!(output.description.contains("米拉"));
+
+    let data = save_data();
+    let guard = data.lock().unwrap();
+    assert_eq!(guard.history.len(), 1);
+    assert_eq!(guard.history[0].speaker, "米拉");
+    assert_eq!(
+        guard.history[0].content.as_deref(),
+        Some("“止血膏？八个铜子一份。”")
+    );
+}
+
+#[test]
+fn test_add_dialogue_rejects_reserved_speakers_and_empty_content() {
+    let _guard = setup();
+    assert!(AddDialogue
+        .execute(json!({"speaker": "Narrator", "content": "旁白"}))
+        .is_err());
+    assert!(AddDialogue
+        .execute(json!({"speaker": "System", "content": "系统消息"}))
+        .is_err());
+    assert!(AddDialogue
+        .execute(json!({"speaker": "Player", "content": "玩家对白"}))
+        .is_err());
+    assert!(AddDialogue
+        .execute(json!({"speaker": "米拉", "content": "   "}))
+        .is_err());
+    assert!(save_data().lock().unwrap().history.is_empty());
+}

@@ -12,9 +12,15 @@ use tokio::sync::{mpsc::UnboundedSender, watch};
 use ratatui_textarea::TextArea;
 use unicode_width::UnicodeWidthChar;
 use crate::{actor::Stat, llm::{Narrator, StreamCancelled, StreamUpdate}, save::SaveData};
-use crate::story::Dialogue;
+use crate::story::{Dialogue, parse_dialogue_segments};
 use crate::llm::tool::builtin_tools::save_data;
 use super::{App, AppEvent, Route};
+
+const OUTPUT_PROTOCOL_REMINDER: &str = "[OUTPUT PROTOCOL - MANDATORY]\n\
+- The final assistant message is Narrator-only prose. Do NOT put any character speech in it, quoted or blockquoted.\n\
+- Before the final message, call add_dialogue(speaker, content) once for EVERY spoken line by an NPC or named character.\n\
+- Use the character's exact name as speaker. Never use Narrator, System, or Player.\n\
+- The player's own words are recorded automatically; never write dialogue for the player.";
 
 fn wrap_text_lines_owned(text: Text<'_>, max_width: u16) -> Vec<Line<'static>> {
     let mut wrapped_lines = Vec::new();
@@ -193,7 +199,7 @@ fn dialogue_lines(dialogue: &Dialogue, width: u16) -> Vec<Line<'static>> {
         "Narrator" => (Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD), "📖"),
         "Player" => (Style::default().fg(Color::Green).add_modifier(Modifier::BOLD), "👤"),
         "System" => (Style::default().fg(Color::Red), "⚙️"),
-        _ => (Style::default().fg(Color::Cyan), "❓"),
+        _ => (Style::default().fg(Color::Cyan), "💬"),
     };
 
     let prefix_str = format!("[{}] {} {}: ", timestamp, speaker_prefix, dialogue.speaker);
@@ -410,18 +416,17 @@ impl App {
 
         let mut all_lines = state.cached_dialogue_lines.clone();
 
-        // 将正在生成的文本渲染为临时的 Narrator 条目，并在末尾显示光标。
+        // 将正在生成的文本按说话人标记拆分为临时条目，并在末尾显示光标。
         if !state.streaming_text.is_empty() {
-            let streaming = Dialogue {
-                speaker: "Narrator".to_string(),
-                content: Some(state.streaming_text.clone()),
-                timestamp: if state.streaming_timestamp > 0 {
-                    state.streaming_timestamp
-                } else {
-                    chrono::Utc::now().timestamp_millis()
-                },
+            let timestamp = if state.streaming_timestamp > 0 {
+                state.streaming_timestamp
+            } else {
+                chrono::Utc::now().timestamp_millis()
             };
-            let mut tail = dialogue_lines(&streaming, width);
+            let mut tail: Vec<Line<'static>> = Vec::new();
+            for entry in parse_dialogue_segments(&state.streaming_text, timestamp) {
+                tail.extend(dialogue_lines(&entry, width));
+            }
             if let Some(last_content_line) = tail.iter_mut().rev().find(|line| !line.spans.is_empty()) {
                 last_content_line.spans.push(Span::styled("▌", Style::default().fg(Color::Cyan)));
             }
@@ -625,7 +630,7 @@ impl App {
         };
 
         let narrator_clone = narrator.clone();
-        let input_clone = input.to_string();
+        let model_prompt = format!("{}\n\n[PLAYER INPUT]\n{}", OUTPUT_PROTOCOL_REMINDER, input);
         let update_tx = tx.clone();
 
         tokio::spawn(async move {
@@ -639,7 +644,7 @@ impl App {
                 let _ = update_tx.send(event);
             };
             let result = narrator_clone
-                .stream_narrate(&input_clone, &mut history, &mut on_update, Some(cancel_rx))
+                .stream_narrate(&model_prompt, &mut history, &mut on_update, Some(cancel_rx))
                 .await;
 
             {
@@ -837,22 +842,25 @@ impl App {
     pub async fn handle_llm_response(&mut self, response: &str) {
         let streamed = self.finish_processing();
         let text = if response.trim().is_empty() { streamed } else { response.to_string() };
-        if !text.trim().is_empty() {
-            self.add_dialogue("Narrator", text);
-        } else {
+        let entries = parse_dialogue_segments(&text, chrono::Utc::now().timestamp_millis());
+        if entries.is_empty() {
             self.add_dialogue(
                 "System",
                 "The model returned no narration text. Check the system prompt or try again.".to_string(),
             );
+        } else {
+            for entry in entries {
+                self.add_dialogue(&entry.speaker, entry.content.unwrap_or_default());
+            }
         }
         self.sync_gameplay_from_global();
     }
 
     pub fn handle_llm_error(&mut self, error: &str) {
         let partial = self.finish_processing();
-        if !partial.trim().is_empty() {
-            // Keep the text the player already saw, then show the failure.
-            self.add_dialogue("Narrator", partial);
+        // Keep the text the player already saw, then show the failure.
+        for entry in parse_dialogue_segments(&partial, chrono::Utc::now().timestamp_millis()) {
+            self.add_dialogue(&entry.speaker, entry.content.unwrap_or_default());
         }
         self.add_dialogue("System", format!("LLM Error: {}", error));
         self.sync_gameplay_from_global();
@@ -860,8 +868,8 @@ impl App {
 
     pub fn handle_llm_cancelled(&mut self) {
         let partial = self.finish_processing();
-        if !partial.trim().is_empty() {
-            self.add_dialogue("Narrator", partial);
+        for entry in parse_dialogue_segments(&partial, chrono::Utc::now().timestamp_millis()) {
+            self.add_dialogue(&entry.speaker, entry.content.unwrap_or_default());
         }
         self.add_dialogue("System", "Generation cancelled. Partial output was kept.".to_string());
         self.sync_gameplay_from_global();

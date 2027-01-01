@@ -90,6 +90,7 @@ cargo run
 -   **Complete Stat System & Toolchain**: Built-in numeric stats, tag-based traits, and inventory system. The LLM can read and write game state in real time via a full suite of tool functions, rather than merely generating text.
 -   **Natural Language Driven Interaction**: Players input arbitrary actions in natural language. The LLM automatically parses intent, advances the narrative, and synchronizes underlying stats and inventory state.
 -   **Streaming Narration & Controllable Generation**: Narration is rendered token-by-token, with live tool-call status and elapsed time. Requests can be cancelled at any time; on failure, partial text is kept and a clear error is shown.
+-   **Role-Aware Dialogue**: The Narrator streams narration only. NPC and character speech is recorded through the dedicated `add_dialogue(speaker, content)` tool as separate speaker-attributed entries instead of being mixed into narration.
 -   **Broad Model Compatibility**: Natively supports OpenAI, Anthropic, Ollama, and any local or third-party platform compatible with the OpenAI / Anthropic API standard.
 
 ## 🔮 Future Plans
